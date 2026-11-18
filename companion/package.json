@@ -1,0 +1,18 @@
+{
+  "name": "spotify-chords-companion",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local companion for the Spicetify Chords app: fetches and caches Ultimate Guitar chord sheets.",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.js"
+  },
+  "dependencies": {
+    "playwright-core": "1.48.2",
+    "spotify-chords": "file:.."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "spotify-chords",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Spicetify Chords app + local companion. Run `npm start` here or in companion/.",
+  "scripts": {
+    "start": "npm --prefix companion start",
+    "setup": "npm --prefix companion install",
+    "deploy": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy.ps1"
+  }
+}

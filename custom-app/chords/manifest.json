@@ -1,0 +1,7 @@
+{
+  "name": "Chords",
+  "icon": "<svg role=\"img\" height=\"24\" width=\"24\" viewBox=\"0 0 24 24\" fill=\"currentColor\"><path d=\"M12 2C6.9 2 3 4.6 3 8.6c0 5.1 5.2 11.4 7.5 12.9a2.7 2.7 0 0 0 3 0C15.8 20 21 13.7 21 8.6 21 4.6 17.1 2 12 2zm0 2c4.1 0 7 1.9 7 4.6 0 4.2-4.6 9.8-6.6 11.2a.7.7 0 0 1-.8 0C9.6 18.4 5 12.8 5 8.6 5 5.9 7.9 4 12 4z\"/></svg>",
+  "active-icon": "<svg role=\"img\" height=\"24\" width=\"24\" viewBox=\"0 0 24 24\" fill=\"currentColor\"><path d=\"M12 2C6.9 2 3 4.6 3 8.6c0 5.1 5.2 11.4 7.5 12.9a2.7 2.7 0 0 0 3 0C15.8 20 21 13.7 21 8.6 21 4.6 17.1 2 12 2z\"/></svg>",
+  "subfiles": [],
+  "subfiles_extension": []
+}

@@ -1,0 +1,93 @@
+# Spotify Chords
+
+A **Chords** page inside the Spotify desktop app (via Spicetify) that shows Ultimate Guitar
+chord sheets for whatever is playing, with transpose, capo, simplify and auto-scroll, plus
+offline prefetching for the playlists you choose.
+
+```
+Spotify + Spicetify  ──  custom-app/chords   (viewer, playlist picker)
+          │  http://127.0.0.1:7123
+          ▼
+companion/  (Node)   ──  fetches UG politely, caches in SQLite, opens Edge for manual picks
+```
+
+The companion exists because Spotify's client can't fetch from ultimate-guitar.com directly
+(cross-origin rules), and because it keeps the cache and the slow prefetch queue running.
+
+## Setup (Windows)
+
+Requirements: Spotify from spotify.com (not the Microsoft Store version), Node 22.13+, Microsoft Edge.
+
+1. **Install Spicetify** (PowerShell, per spicetify.app):
+   ```powershell
+   iwr -useb https://raw.githubusercontent.com/spicetify/cli/main/install.ps1 | iex
+   ```
+2. **Install the custom app**: copy `custom-app/chords` to `%APPDATA%\spicetify\CustomApps\chords`, then:
+   ```powershell
+   spicetify config custom_apps chords
+   spicetify apply
+   ```
+   A **Chords** entry appears in Spotify's sidebar.
+3. **Start the companion** (from the project folder or `companion\`; first time only, run `npm run setup`):
+   ```powershell
+   npm run setup
+   npm start
+   ```
+   To start it with Windows, put a shortcut in `shell:startup` that runs
+   `node --disable-warning=ExperimentalWarning <path>\companion\src\server.js`.
+
+After editing `custom-app/chords`, run `npm run deploy` (copies it into Spicetify and re-applies; Spotify restarts).
+
+If the Chords page disappears, run `spicetify apply`; after a Spotify update use `spicetify backup apply`
+(it tells you if a backup already exists, in which case plain `apply` is the right one).
+If `spicetify` isn't recognized, the terminal predates the install: open a fresh terminal (or restart
+the app hosting it), or call `%LOCALAPPDATA%\spicetify\spicetify.exe` directly.
+
+## Using it
+
+- **Now playing**: chords for the current song load automatically (about 2 s the first time, instant after).
+  - *Transpose* shifts the key; *Capo* changes which shapes you play. The key readout shows the
+    sounding key and the shapes, e.g. `F#m (Em shapes)` at capo 2.
+  - Your transpose/capo/simplify/size are saved per song.
+  - *Scroll → Follow song* tracks playback. When Spotify has time-synced lyrics for the song, the
+    sheet's lyric lines are matched to them (fuzzy, in order) and each match pins a line to a moment,
+    so intros, solos and gaps take their real length. Otherwise it estimates: chord diagrams and notes
+    before/after the song are skipped, a sung line counts as ~2 bars, an instrumental chord line by
+    its chord count (× any `x4`), and `[Chorus x2]` sections count double. The label next to the
+    menu says which mode is active. Slow/Medium/Fast scroll at a fixed speed.
+- **Other versions**: the UG search results for the song, ranked by vote-weighted rating.
+  *Use* switches to a version permanently; *Preview* opens it in the picker browser.
+- **Choose in browser**: opens a separate Edge window on UG's search. Browse to any chords page
+  and click the green **Use this version** button in the corner; the app updates immediately.
+- **Playlists**: tick playlists to prefetch. Songs are fetched one at a time with a 6–10 s gap
+  (a 300-song playlist takes roughly an hour the first time; afterwards only new songs).
+  Open *Songs* to see what's ready and to pick versions for songs that weren't found.
+
+## Behaviour notes
+
+- Matching requires both the artist and the (cleaned) song title to match, so "Hallelujah" by
+  Jeff Buckley won't pick up a Leonard Cohen sheet. Titles are stripped of "- Remastered 2011",
+  "(feat. …)", "[Live]" and similar before searching.
+- "Not found" songs in prefetched playlists are re-searched after 30 days; now-playing lookups
+  re-check them after a week. Your manual picks are never overwritten by automatic matching.
+- Only free chord sheets work. UG Pro/Official versions have no text content.
+- If UG starts blocking plain requests, the companion retries through headless Edge (using the
+  same browser profile as the picker, so opening the picker once can clear a Cloudflare check).
+  If that also fails, prefetching pauses with backoff (15 min, doubling, max 6 h); now-playing
+  lookups still try. *Resume now* on the Playlists page clears the pause.
+- Cache, prefs and the picker's browser profile live in `companion/data/`. Delete `chords.db` to start over.
+- The companion only listens on 127.0.0.1 and rejects browser requests from origins other than Spotify's.
+
+## Terms of service
+
+Spicetify modifies the Spotify client, which Spotify's terms prohibit; in practice the main cost is
+breakage after updates. Ultimate Guitar's terms prohibit scraping; this tool keeps requests slow and
+caches everything so each sheet is fetched once. Keep it for personal use and don't share the cache.
+
+## Configuration
+
+| Env var | Default | |
+|---|---|---|
+| `CHORDS_PORT` | `7123` | If you change it, also change `API` at the top of `custom-app/chords/index.js`. |
+| `CHORDS_DATA_DIR` | `companion/data` | |
+| `CHORDS_DEV_ORIGIN` | unset | Extra allowed origin, for testing the app outside Spotify. |
