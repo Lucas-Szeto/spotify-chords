@@ -311,9 +311,44 @@ var SpotifyChords = SpotifyChords || (function () {
     return blockTop + frac * (i + 1 - blockTop);
   }
 
+  /** Display lines [first, last] of the block containing display line d (chord line + its lyric). */
+  function blockAt(tl, d) {
+    if (tl.top[d + 1] === d) return [d, d + 1];   // chord line sitting above a lyric
+    if (tl.top[d] !== undefined && tl.top[d] !== d) return [tl.top[d], d];
+    return [d, d];
+  }
+
+  /** Inverse of positionAt's line mapping: cumulative weight at a fractional display line. */
+  function weightAtLine(tl, pos) {
+    if (pos < tl.start) return tl.cum[tl.start];
+    if (pos >= tl.end + 1) return tl.cum[tl.end + 1];
+    const d = Math.floor(pos);
+    const [a, b] = blockAt(tl, d);
+    const blockFrac = (d - a + (pos - d)) / (b - a + 1);
+    return tl.cum[b] + blockFrac * tl.weights[b];
+  }
+
+  // Manual nudges: when you scroll by hand during Follow song, the line you leave in the
+  // focus spot is pinned to that moment. Newest pin wins; automatic (lyrics) anchors near
+  // or contradicting a pin are ignored.
+  const USER_OVERRIDE_MS = 8000;
+  const consistent = (a, b) => (a.t < b.t && a.w <= b.w) || (a.t > b.t && a.w >= b.w);
+
+  function addUserAnchor(user, a) {
+    const kept = user.filter((u) => Math.abs(u.t - a.t) > 1500 && consistent(u, a));
+    return [...kept, a].sort((x, y) => x.t - y.t);
+  }
+
+  function mergeAnchors(auto, user) {
+    if (!user.length) return auto;
+    const ok = auto.filter((a) => user.every((u) => Math.abs(a.t - u.t) > USER_OVERRIDE_MS && consistent(a, u)));
+    return [...ok, ...user].sort((x, y) => x.t - y.t);
+  }
+
   const chords = {
     parseKey, transformChord, computeView, parseLine, parseSheet,
     classifyLines, weighLines, alignLyrics, buildTimeline, positionAt,
+    blockAt, weightAtLine, addUserAnchor, mergeAnchors,
   };
 
   // =========================================================================
@@ -537,11 +572,11 @@ var SpotifyChords = SpotifyChords || (function () {
 
   // ---- Sheet ---------------------------------------------------------------
 
-  function Sheet({ tab, prefs, view }) {
+  function Sheet({ tab, prefs, view, following }) {
     const lines = useMemo(
       () => parseSheet(tab.content, (c) => transformChord(c, view.shift, view.useFlats, prefs.simplify)),
       [tab.content, view.shift, view.useFlats, prefs.simplify]);
-    return h('div', { className: 'sc-sheet', style: { fontSize: prefs.fontSize + 'px' } },
+    return h('div', { className: `sc-sheet${following ? ' is-following' : ''}`, style: { fontSize: prefs.fontSize + 'px' } },
       lines.map((l, i) => l.section != null
         ? h('div', { key: i, className: 'sc-section' }, l.section)
         : h('div', { key: i, className: l.hasChords ? 'sc-line sc-chordline' : 'sc-line' },
@@ -558,37 +593,144 @@ var SpotifyChords = SpotifyChords || (function () {
     return document.scrollingElement;
   }
 
-  const FOLLOW_LEAD_MS = 1200; // show a line slightly before it's sung
+  const FOLLOW_LEAD_MS = 1200;  // show a line slightly before it's sung
+  const FOCUS = 0.45;           // where the current line sits: just above the middle of the view
+  const NUDGE_IDLE_MS = 1200;   // after you stop scrolling by hand, pin what's in focus
 
-  function useAutoScroll(ref, mode, contentKey, timeline) {
+  function isScrollable(n) {
+    return !!n && n.isConnected && n.scrollHeight > n.clientHeight + 1;
+  }
+
+  /**
+   * Follow song. One long-lived loop per "follow is on" that reads the latest timeline
+   * from a ref every frame, so song changes, sheet reloads and lyrics arriving never tear
+   * it down. It re-finds the scroll container whenever the old one goes away.
+   */
+  function useFollow({ active, timeline, sheetRef, pinKey, onPinsChange }) {
+    const s = useRef({ pins: [], pinKey: null, userUntil: 0, nudging: false, parent: null, lit: [] }).current;
+    s.timeline = timeline;
+    s.onPinsChange = onPinsChange;
+    if (s.pinKey !== pinKey) {
+      s.pinKey = pinKey;
+      s.pins = [];
+      s.merged = null;
+    }
+
     useEffect(() => {
-      if (mode === 'off' || !ref.current) return undefined;
-      const parent = scrollParentOf(ref.current);
-      if (mode === 'follow') {
-        if (!timeline) return undefined;
-        const isDoc = parent === document.scrollingElement;
-        let raf;
-        const step = () => {
-          const sheet = ref.current && ref.current.querySelector('.sc-sheet');
-          const dur = Spicetify.Player.getDuration();
-          if (sheet && sheet.children.length && dur && Spicetify.Player.isPlaying()) {
-            const rows = sheet.children;
-            const pos = positionAt(timeline, Spicetify.Player.getProgress() + FOLLOW_LEAD_MS, dur);
-            const i = Math.min(Math.floor(pos), rows.length - 1);
-            const r = rows[i].getBoundingClientRect();
-            const nextTop = rows[i + 1] ? rows[i + 1].getBoundingClientRect().top : r.bottom;
-            const y = r.top + (pos - i) * (nextTop - r.top);
-            const parentTop = isDoc ? 0 : parent.getBoundingClientRect().top;
-            const target = Math.max(0, parent.scrollTop + (y - parentTop) - parent.clientHeight * 0.35);
-            const diff = target - parent.scrollTop;
-            if (Math.abs(diff) > parent.clientHeight * 1.5) parent.scrollTop = target; // seek: jump
-            else if (Math.abs(diff) > 2) parent.scrollTop += Math.sign(diff) * Math.max(1, Math.abs(diff) * 0.06);
-          }
-          raf = requestAnimationFrame(step);
-        };
+      if (!active) return undefined;
+      let raf;
+      let frame = 0;
+      const user = () => { s.userUntil = performance.now() + NUDGE_IDLE_MS; s.nudging = true; };
+      const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
+      const onKey = (e) => { if (SCROLL_KEYS.has(e.key)) user(); };
+      const onDown = (e) => { if (s.parent && e.target === s.parent) user(); }; // scrollbar drag
+      const onMove = (e) => { if (e.buttons && s.nudging) user(); };
+      const opts = { capture: true, passive: true };
+      window.addEventListener('wheel', user, opts);
+      window.addEventListener('touchmove', user, opts);
+      window.addEventListener('keydown', onKey, opts);
+      window.addEventListener('mousedown', onDown, opts);
+      window.addEventListener('mousemove', onMove, opts);
+
+      const light = (sheet, a, b) => {
+        if (s.lit[0] === a && s.lit[1] === b && s.litSheet === sheet) return;
+        let hasText = false;
+        for (let k = a; k <= b; k++) if (sheet.children[k] && sheet.children[k].textContent.trim()) hasText = true;
+        if (!hasText && s.litSheet === sheet) return; // blank spacer: keep the previous line lit
+        if (s.litSheet) s.litSheet.querySelectorAll('.sc-active').forEach((el) => el.classList.remove('sc-active'));
+        for (let k = a; k <= b; k++) if (sheet.children[k]) sheet.children[k].classList.add('sc-active');
+        s.lit = [a, b];
+        s.litSheet = sheet;
+      };
+
+      const step = () => {
         raf = requestAnimationFrame(step);
-        return () => cancelAnimationFrame(raf);
-      }
+        frame++;
+        const tl = s.timeline;
+        const sheet = sheetRef.current && sheetRef.current.querySelector('.sc-sheet');
+        const dur = Spicetify.Player.getDuration();
+        if (!tl || !sheet || !sheet.children.length || !dur) return;
+        if (!isScrollable(s.parent) || frame % 60 === 0) {
+          const p = scrollParentOf(sheet);
+          if (p) s.parent = p;
+        }
+        const parent = s.parent;
+        if (!parent) return;
+        const rows = sheet.children;
+        const isDoc = parent === document.scrollingElement;
+        const parentTop = isDoc ? 0 : parent.getBoundingClientRect().top;
+        const focusY = parentTop + parent.clientHeight * FOCUS;
+        const t = Spicetify.Player.getProgress() + FOLLOW_LEAD_MS;
+
+        // Fractional display line currently at the focus spot.
+        const lineAtFocus = () => {
+          for (let k = 0; k < rows.length; k++) {
+            const r = rows[k].getBoundingClientRect();
+            if (r.bottom > focusY) return k + Math.max(0, Math.min(1, (focusY - r.top) / Math.max(1, r.height)));
+          }
+          return rows.length;
+        };
+
+        if (performance.now() < s.userUntil) {
+          // You're scrolling: don't fight it; preview the line that will be pinned.
+          const [a, b] = blockAt(tl, Math.min(Math.floor(lineAtFocus()), rows.length - 1));
+          light(sheet, a, b);
+          return;
+        }
+        if (s.nudging) {
+          s.nudging = false;
+          s.pins = addUserAnchor(s.pins, { t, w: weightAtLine(tl, lineAtFocus()) });
+          s.merged = null;
+          if (s.onPinsChange) s.onPinsChange(s.pins.length);
+        }
+        if (!s.merged || s.mergedFor !== tl) {
+          s.merged = { ...tl, anchors: mergeAnchors(tl.anchors, s.pins) };
+          s.mergedFor = tl;
+        }
+
+        const pos = positionAt(s.merged, t, dur);
+        const i = Math.min(Math.floor(pos), rows.length - 1);
+        const [a, b] = blockAt(tl, i);
+        light(sheet, a, b);
+        if (!Spicetify.Player.isPlaying()) return;
+
+        const r = rows[i].getBoundingClientRect();
+        const nextTop = rows[i + 1] ? rows[i + 1].getBoundingClientRect().top : r.bottom;
+        const y = r.top + (pos - i) * (nextTop - r.top);
+        const target = Math.max(0, parent.scrollTop + (y - focusY));
+        const diff = target - parent.scrollTop;
+        if (Math.abs(diff) > parent.clientHeight * 1.5) parent.scrollTop = target; // seek or song change: jump
+        else if (Math.abs(diff) > 2) parent.scrollTop += Math.sign(diff) * Math.max(1, Math.abs(diff) * 0.06);
+      };
+      raf = requestAnimationFrame(step);
+
+      return () => {
+        cancelAnimationFrame(raf);
+        window.removeEventListener('wheel', user, opts);
+        window.removeEventListener('touchmove', user, opts);
+        window.removeEventListener('keydown', onKey, opts);
+        window.removeEventListener('mousedown', onDown, opts);
+        window.removeEventListener('mousemove', onMove, opts);
+        if (s.litSheet) s.litSheet.querySelectorAll('.sc-active').forEach((el) => el.classList.remove('sc-active'));
+        s.lit = [];
+        s.litSheet = null;
+      };
+    }, [active, sheetRef]);
+
+    return {
+      resetPins: () => {
+        s.pins = [];
+        s.merged = null;
+        if (s.onPinsChange) s.onPinsChange(0);
+      },
+    };
+  }
+
+  /** Fixed-speed auto-scroll (Slow / Medium / Fast). */
+  function useAutoScroll(ref, mode, contentKey) {
+    useEffect(() => {
+      if (!['slow', 'medium', 'fast'].includes(mode) || !ref.current) return undefined;
+      const parent = scrollParentOf(ref.current);
       const pxPerSec = { slow: 12, medium: 22, fast: 36 }[mode] || 20;
       let raf;
       let lastT = performance.now();
@@ -604,7 +746,109 @@ var SpotifyChords = SpotifyChords || (function () {
       };
       raf = requestAnimationFrame(step);
       return () => cancelAnimationFrame(raf);
-    }, [mode, ref, contentKey, timeline]);
+    }, [mode, ref, contentKey]);
+  }
+
+  // ---- Chord diagrams --------------------------------------------------------
+
+  const libraryCache = new Map();
+  function fetchLibraryChord(name) {
+    if (!libraryCache.has(name)) {
+      libraryCache.set(name, api(`/chord?name=${enc(name)}`).catch((e) => {
+        libraryCache.delete(name);
+        throw e;
+      }));
+    }
+    return libraryCache.get(name);
+  }
+
+  /** One chord box. shape: { frets[6] (low E first, -1 muted, 0 open), fingers[6], barres[] }. */
+  function ChordDiagram({ shape }) {
+    const SP = 16;   // string spacing
+    const FH = 20;   // fret height
+    const X0 = 24;
+    const Y0 = 26;
+    const played = shape.frets.filter((f) => f > 0);
+    const max = played.length ? Math.max(...played) : 0;
+    const min = played.length ? Math.min(...played) : 1;
+    const base = max <= 4 ? 1 : min;
+    const rows = Math.max(4, max - base + 1);
+    const W = X0 + 5 * SP + 14;
+    const H = Y0 + rows * FH + 10;
+    const line = 'var(--spice-subtext)';
+    const ink = 'var(--spice-text)';
+    const els = [];
+    const yOf = (fret) => Y0 + (fret - base + 0.5) * FH;
+
+    for (let r = 0; r <= rows; r++) {
+      els.push(h('line', { key: `f${r}`, x1: X0, x2: X0 + 5 * SP, y1: Y0 + r * FH, y2: Y0 + r * FH, stroke: line, strokeWidth: 1 }));
+    }
+    for (let s = 0; s < 6; s++) {
+      els.push(h('line', { key: `s${s}`, x1: X0 + s * SP, x2: X0 + s * SP, y1: Y0, y2: Y0 + rows * FH, stroke: line, strokeWidth: 1 }));
+    }
+    if (base === 1) els.push(h('rect', { key: 'nut', x: X0 - 1, y: Y0 - 3, width: 5 * SP + 2, height: 4, fill: ink }));
+    else els.push(h('text', { key: 'base', x: X0 - 8, y: Y0 + FH * 0.5 + 4, fontSize: 11, textAnchor: 'end', fill: line }, `${base}fr`));
+
+    shape.frets.forEach((f, s) => {
+      const x = X0 + s * SP;
+      if (f === -1) els.push(h('text', { key: `m${s}`, x, y: Y0 - 8, fontSize: 11, textAnchor: 'middle', fill: line }, '×'));
+      else if (f === 0) els.push(h('circle', { key: `o${s}`, cx: x, cy: Y0 - 11, r: 4, fill: 'none', stroke: line, strokeWidth: 1.3 }));
+    });
+
+    const barred = new Set();
+    (shape.barres || []).forEach((b, k) => {
+      if (b.fret < base || b.to <= b.from) return;
+      els.push(h('rect', {
+        key: `b${k}`, x: X0 + b.from * SP - 7, y: yOf(b.fret) - 7, width: (b.to - b.from) * SP + 14, height: 14, rx: 7, fill: ink,
+      }));
+      if (b.finger) els.push(h('text', { key: `bf${k}`, x: X0 + b.from * SP, y: yOf(b.fret) + 4, fontSize: 10, fontWeight: 700, textAnchor: 'middle', fill: 'var(--spice-main)' }, b.finger));
+      for (let s = b.from; s <= b.to; s++) if (shape.frets[s] === b.fret) barred.add(s);
+    });
+
+    shape.frets.forEach((f, s) => {
+      if (f <= 0 || barred.has(s)) return;
+      const cx = X0 + s * SP;
+      const cy = yOf(f);
+      els.push(h('circle', { key: `d${s}`, cx, cy, r: 7, fill: ink }));
+      const finger = shape.fingers && shape.fingers[s];
+      if (finger) els.push(h('text', { key: `n${s}`, x: cx, y: cy + 4, fontSize: 10, fontWeight: 700, textAnchor: 'middle', fill: 'var(--spice-main)' }, finger));
+    });
+
+    return h('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'chord diagram' }, els);
+  }
+
+  function ChordPopover({ pop, getShapes, onEnter, onLeave }) {
+    const [data, setData] = useState(null);
+    const [idx, setIdx] = useState(0);
+    useEffect(() => {
+      let alive = true;
+      setData(null);
+      setIdx(0);
+      getShapes(pop.name).then((d) => { if (alive) setData(d); }, () => { if (alive) setData({ shapes: [], failed: true }); });
+      return () => { alive = false; };
+    }, [pop.name]);
+
+    const WIDTH = 168;
+    const HEIGHT = 230;
+    const r = pop.rect;
+    const left = Math.min(Math.max(8, r.left + r.width / 2 - WIDTH / 2), window.innerWidth - WIDTH - 8);
+    const below = r.bottom + 8 + HEIGHT < window.innerHeight;
+    const style = { left, width: WIDTH, ...(below ? { top: r.bottom + 8 } : { bottom: window.innerHeight - r.top + 8 }) };
+    const shapes = (data && data.shapes) || [];
+    const shape = shapes[Math.min(idx, shapes.length - 1)];
+
+    return h('div', { className: 'sc-pop', style, onMouseEnter: onEnter, onMouseLeave: onLeave },
+      h('div', { className: 'sc-pop-name' }, pop.name),
+      data && !data.exact && data.shown && data.shown !== pop.name &&
+        h('div', { className: 'sc-pop-note' }, `Shown as ${data.shown}`),
+      !data && h('div', { className: 'sc-muted sc-pop-msg' }, 'Loading…'),
+      data && !shape && h('div', { className: 'sc-muted sc-pop-msg' }, data.failed ? 'Couldn’t load diagram' : 'No diagram for this chord'),
+      shape && h(ChordDiagram, { shape }),
+      shapes.length > 0 && h('div', { className: 'sc-pop-foot' },
+        h('button', { className: 'sc-step', disabled: idx <= 0, onClick: () => setIdx((i) => Math.max(0, i - 1)), title: 'Previous voicing' }, '‹'),
+        h('span', { className: 'sc-muted' }, `${Math.min(idx, shapes.length - 1) + 1} / ${shapes.length}`),
+        h('button', { className: 'sc-step', disabled: idx >= shapes.length - 1, onClick: () => setIdx((i) => Math.min(shapes.length - 1, i + 1)), title: 'Next voicing' }, '›')),
+      data && data.source && h('div', { className: 'sc-pop-src' }, data.source));
   }
 
   // ---- Versions panel --------------------------------------------------------
@@ -666,27 +910,74 @@ var SpotifyChords = SpotifyChords || (function () {
     const sheetRef = useRef(null);
     const saveTimer = useRef(null);
 
-    // Follow song: only meaningful for the track that's actually playing.
-    const sheetContent = rec && rec.status === 'ok' && rec.tab ? rec.tab.content : null;
-    const following = scrollMode === 'follow' && !!isNowPlaying && !!sheetContent;
-    const [synced, setSynced] = useState(undefined); // undefined = loading, null = none
+    // Follow song: only meaningful for the track that's actually playing. The loop stays
+    // alive across song changes; it idles while a sheet or lyrics are loading.
+    const followOn = scrollMode === 'follow' && !!isNowPlaying;
+    const trackUri = track && track.uri;
+    const recMatches = rec && rec.uri === trackUri;
+    const sheetContent = recMatches && rec.status === 'ok' && rec.tab ? rec.tab.content : null;
+    const [lyrics, setLyrics] = useState({ uri: null, lines: undefined }); // lines: undefined = loading, null = none
     useEffect(() => {
-      setSynced(undefined);
-      if (!following || !track) return undefined;
+      if (!followOn || !trackUri) return undefined;
       let alive = true;
-      fetchSyncedLyrics(track.uri).then((l) => { if (alive) setSynced(l); });
+      fetchSyncedLyrics(trackUri).then((lines) => { if (alive) setLyrics({ uri: trackUri, lines }); });
       return () => { alive = false; };
-    }, [following, track && track.uri]);
+    }, [followOn, trackUri]);
+    const synced = lyrics.uri === trackUri ? lyrics.lines : undefined;
     const timeline = useMemo(
-      () => (following ? buildTimeline(parseSheet(sheetContent, (c) => c), synced || null) : null),
-      [following, sheetContent, synced]);
-    const effectiveScroll = scrollMode === 'follow' && !following ? 'off' : scrollMode;
-    useAutoScroll(sheetRef, effectiveScroll, rec && rec.tab && rec.tab.id, timeline);
+      () => (followOn && sheetContent ? buildTimeline(parseSheet(sheetContent, (c) => c), synced || null) : null),
+      [followOn, sheetContent, synced]);
+    const [pinCount, setPinCount] = useState(0);
+    const tabId = recMatches && rec.tab ? rec.tab.id : null;
+    const follow = useFollow({
+      active: followOn, timeline, sheetRef,
+      pinKey: `${trackUri}|${tabId}`,
+      onPinsChange: setPinCount,
+    });
+    useEffect(() => setPinCount(0), [trackUri, tabId]);
+    useAutoScroll(sheetRef, scrollMode, tabId);
+
+    // Chord diagrams on hover: UG's own voicings for this sheet first, the chord library
+    // for anything else (e.g. chords renamed by transpose/capo/simplify).
+    const ugDiagrams = useRef(new Map());
+    const getShapes = useCallback(async (name) => {
+      const key = `${trackUri}|${tabId}`;
+      if (!ugDiagrams.current.has(key)) {
+        ugDiagrams.current.set(key, api(`/tracks/${enc(trackUri)}/diagrams`).then((r) => r.diagrams || {}, () => ({})));
+      }
+      const ug = await ugDiagrams.current.get(key);
+      if (ug[name] && ug[name].length) return { shapes: ug[name], exact: true, source: 'Ultimate Guitar' };
+      return { ...(await fetchLibraryChord(name)), source: 'Chord library' };
+    }, [trackUri, tabId]);
+    const [pop, setPop] = useState(null);
+    const popTimer = useRef(null);
+    useEffect(() => setPop(null), [trackUri, tabId]);
+    const chordAt = (e) => (e.target && e.target.closest ? e.target.closest('.sc-chord') : null);
+    const onSheetOver = (e) => {
+      const el = chordAt(e);
+      if (!el) return;
+      clearTimeout(popTimer.current);
+      const name = el.textContent;
+      const rect = el.getBoundingClientRect();
+      popTimer.current = setTimeout(() => setPop({ name, rect }), 120);
+    };
+    const hidePopSoon = () => {
+      clearTimeout(popTimer.current);
+      popTimer.current = setTimeout(() => setPop(null), 250);
+    };
+    const onSheetOut = (e) => { if (chordAt(e)) hidePopSoon(); };
+    const onSheetClick = (e) => { // touch / click: open immediately
+      const el = chordAt(e);
+      if (el) {
+        clearTimeout(popTimer.current);
+        setPop({ name: el.textContent, rect: el.getBoundingClientRect() });
+      }
+    };
     const followStatus = scrollMode !== 'follow' ? null
       : !isNowPlaying ? 'only works for the playing song'
         : synced === undefined ? 'loading lyrics…'
           : timeline && timeline.source === 'lyrics' ? `synced to lyrics · ${timeline.matched} lines`
-            : 'estimated (no synced lyrics)';
+            : 'estimated · scroll to correct it';
 
     const applyRecord = useCallback((r) => {
       setRec(r);
@@ -807,7 +1098,12 @@ var SpotifyChords = SpotifyChords || (function () {
             h('option', { value: 'slow' }, 'Slow'),
             h('option', { value: 'medium' }, 'Medium'),
             h('option', { value: 'fast' }, 'Fast')),
-          followStatus && h('span', { className: 'sc-muted sc-follow-status' }, followStatus)),
+          followStatus && h('span', { className: 'sc-muted sc-follow-status' }, followStatus),
+          followOn && pinCount > 0 && h('button', {
+            className: 'sc-link sc-follow-status',
+            title: 'Forget the corrections you made by scrolling',
+            onClick: follow.resetPins,
+          }, `· ${pinCount} correction${pinCount > 1 ? 's' : ''} (reset)`)),
         (effective.transpose !== 0 || effective.capo !== ((tab.capo) || 0) || effective.simplify) &&
           h(Btn, { small: true, onClick: () => updatePrefs({ transpose: 0, capo: tab.capo || 0, simplify: false }) }, 'Reset')),
 
@@ -823,7 +1119,13 @@ var SpotifyChords = SpotifyChords || (function () {
         ' ', h(Btn, { small: true, onClick: () => refetch(true) }, 'Try again')),
       rec && rec.status === 'pending' && !rec.error && !loading && h('div', { className: 'sc-muted sc-pad' }, 'Queued…'),
 
-      tab && h('div', { ref: sheetRef }, h(Sheet, { tab, prefs: effective, view })));
+      tab && h('div', { ref: sheetRef, onMouseOver: onSheetOver, onMouseOut: onSheetOut, onClick: onSheetClick },
+        h(Sheet, { tab, prefs: effective, view, following: followOn && !!timeline })),
+      tab && pop && h(ChordPopover, {
+        key: pop.name, pop, getShapes,
+        onEnter: () => clearTimeout(popTimer.current),
+        onLeave: hidePopSoon,
+      }));
   }
 
   function Offline() {
@@ -1007,7 +1309,19 @@ var SpotifyChords = SpotifyChords || (function () {
   .sc-sheet { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; line-height: 1.45; white-space: pre; overflow-x: auto; }
   .sc-line { min-height: 1.45em; }
   .sc-chordline { color: var(--spice-subtext); }
+  .sc-sheet.is-following > div { opacity: .45; transition: opacity .25s ease, color .25s ease; }
+  .sc-sheet.is-following > .sc-section { opacity: .7; }
+  .sc-sheet.is-following > .sc-active { opacity: 1; color: var(--spice-text); font-weight: 600; }
+  .sc-sheet.is-following > .sc-active .sc-chord { font-weight: 800; }
   .sc-chord { color: var(--spice-button, #1ed760); font-weight: 700; }
+  .sc-chord { cursor: pointer; border-radius: 3px; }
+  .sc-chord:hover { background: rgba(30,215,96,.15); }
+  .sc-pop { position: fixed; z-index: 100; background: var(--spice-card); border-radius: 10px; padding: 10px 12px 8px; box-shadow: 0 10px 30px rgba(0,0,0,.5); display: flex; flex-direction: column; align-items: center; gap: 4px; font-family: system-ui, sans-serif; white-space: normal; }
+  .sc-pop-name { font-weight: 800; font-size: 1.05rem; color: var(--spice-text); }
+  .sc-pop-note { font-size: .72rem; color: #f5b041; text-align: center; }
+  .sc-pop-msg { font-size: .8rem; padding: 30px 0; }
+  .sc-pop-foot { display: flex; align-items: center; gap: 10px; font-size: .75rem; }
+  .sc-pop-src { font-size: .65rem; color: var(--spice-subtext); opacity: .8; }
   .sc-section { font-family: inherit; font-weight: 800; margin: 1.1em 0 .2em; color: var(--spice-text); }
   .sc-card, .sc-panel { background: var(--spice-card); border-radius: 10px; padding: 16px 18px; margin: 12px 0; }
   .sc-panel-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }

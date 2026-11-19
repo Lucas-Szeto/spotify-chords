@@ -1,3 +1,5 @@
+import { fromUgApplicature } from './chords.js';
+
 // Ultimate Guitar access: polite throttled fetching, page parsing, and match ranking.
 // UG has no public API; pages embed their data as JSON in <div class="js-store" data-content="...">.
 
@@ -131,6 +133,7 @@ export function parseTab(html, fallbackUrl) {
     tonality: v.meta?.tonality || t.tonality_name || '',
     capo: Number(v.meta?.capo) || 0,
     tuning: v.meta?.tuning?.value || '',
+    diagrams: fromUgApplicature(v.applicature),
     content,
     fetchedAt: Date.now(),
   };

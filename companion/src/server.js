@@ -5,6 +5,7 @@ import { Store } from './db.js';
 import { Resolver } from './queue.js';
 import { Picker } from './picker.js';
 import { fetchTab, isUgUrl, cleanTitle, findCandidates, setBrowserFallback } from './ug.js';
+import { lookupChord } from './chords.js';
 
 const PORT = Number(process.env.CHORDS_PORT) || 7123;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -177,6 +178,33 @@ route('POST', '/api/tracks/:uri/refetch', async (req, res, p) => {
   resolver.requeue(p.uri, { clearManual: !!research });
   return publicTrack(await resolver.resolve(p.uri, { priority: true }));
 });
+
+// UG's own chord diagrams for the sheet. Sheets cached before diagrams were stored get
+// them fetched once (only the diagrams are merged in; your chosen version is untouched).
+const diagramFetches = new Map();
+route('GET', '/api/tracks/:uri/diagrams', async (req, res, p) => {
+  const t = requireTrack(p.uri);
+  if (!t.tab) return { diagrams: {} };
+  if (t.tab.diagrams) return { diagrams: t.tab.diagrams };
+  if (!diagramFetches.has(t.uri)) {
+    const job = fetchTab(t.tab.url, { priority: true })
+      .then((fresh) => {
+        const cur = store.getTrack(t.uri);
+        if (cur?.tab?.url === t.tab.url) store.updateTrack(t.uri, { tab: { ...cur.tab, diagrams: fresh.diagrams } });
+        return fresh.diagrams;
+      })
+      .finally(() => diagramFetches.delete(t.uri));
+    diagramFetches.set(t.uri, job);
+  }
+  try {
+    return { diagrams: await diagramFetches.get(t.uri) };
+  } catch (e) {
+    return { diagrams: {}, error: e.message }; // the app falls back to the chord library
+  }
+});
+
+// Any chord name -> shapes from the chord library (used for transposed/simplified chords).
+route('GET', '/api/chord', (req, res, p, url) => lookupChord(url.searchParams.get('name') || ''));
 
 route('GET', '/api/playlists', () => ({ playlists: store.listPlaylists() }));
 

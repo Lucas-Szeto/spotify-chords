@@ -54,7 +54,14 @@ the app hosting it), or call `%LOCALAPPDATA%\spicetify\spicetify.exe` directly.
     so intros, solos and gaps take their real length. Otherwise it estimates: chord diagrams and notes
     before/after the song are skipped, a sung line counts as ~2 bars, an instrumental chord line by
     its chord count (× any `x4`), and `[Chorus x2]` sections count double. The label next to the
-    menu says which mode is active. Slow/Medium/Fast scroll at a fixed speed.
+    menu says which mode is active. The current line sits mid-screen and is lit; if it drifts,
+    just scroll to the right spot: after a moment that line is pinned to that point in the song
+    and following carries on from there (click "N corrections (reset)" to undo).
+    Slow/Medium/Fast scroll at a fixed speed.
+  - **Chord diagrams**: hover (or click) any chord. Voicings come from the sheet's own UG
+    diagrams, or from the bundled chord library ([chords-db](https://github.com/tombatossals/chords-db),
+    MIT) for chords renamed by transpose/capo/simplify. Use ‹ › to flip through voicings. Unusual
+    extensions fall back to the basic chord and say so.
 - **Other versions**: the UG search results for the song, ranked by vote-weighted rating.
   *Use* switches to a version permanently; *Preview* opens it in the picker browser.
 - **Choose in browser**: opens a separate Edge window on UG's search. Browse to any chords page
