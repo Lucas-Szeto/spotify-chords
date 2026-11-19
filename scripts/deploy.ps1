@@ -7,7 +7,10 @@ $spicetify = Join-Path $env:LOCALAPPDATA 'spicetify\spicetify.exe'
 if (-not (Test-Path $spicetify)) { throw "Spicetify not found at $spicetify" }
 
 function Invoke-Spicetify([string[]]$cliArgs) {
-  $out = & $spicetify @cliArgs 2>&1 | ForEach-Object { ($_ -replace '\x1b\[[0-9;]*m', '') }
+  # Spicetify writes progress to stderr; in Windows PowerShell 5.1 that becomes a
+  # terminating NativeCommandError under 'Stop', so relax it for this call.
+  $ErrorActionPreference = 'Continue'
+  $out = & $spicetify @cliArgs 2>&1 | ForEach-Object { ("$_" -replace '\x1b\[[0-9;]*m', '') }
   $code = $LASTEXITCODE
   $out | Where-Object { $_ -match 'success|error|warning|info' } | ForEach-Object { Write-Host "  $_" }
   return @{ code = $code; text = ($out -join "`n") }
@@ -24,7 +27,14 @@ if ($r.code -eq 0) { Write-Host 'Done. Spotify restarted with the latest Chords 
 
 if ($r.text -match 'mismatch|backup') {
   Write-Host 'Spotify has updated since Spicetify was applied; re-taking the backup...'
-  Invoke-Spicetify @('clear') | Out-Null
+  $c = Invoke-Spicetify @('clear')
+  if ($c.code -ne 0 -and $c.text -match 'Extracted') {
+    # A half-deleted scratch folder (e.g. a file briefly locked by antivirus) blocks clear.
+    # It's Spicetify's working copy and is rebuilt on every apply, so it's safe to remove.
+    Write-Host 'Removing a stale Spicetify working folder and retrying...'
+    Remove-Item (Join-Path $env:APPDATA 'spicetify\Extracted') -Recurse -Force -ErrorAction SilentlyContinue
+    Invoke-Spicetify @('clear') | Out-Null
+  }
   $r = Invoke-Spicetify @('backup', 'apply')
   if ($r.code -eq 0) { Write-Host 'Done. Spotify restarted with the latest Chords app.' -ForegroundColor Green; exit 0 }
   Write-Host ''

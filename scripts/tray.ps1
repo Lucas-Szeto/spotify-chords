@@ -161,7 +161,14 @@ function Update-Status {
 # externally started companion goes away.
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 5000
-$timer.add_Tick({
+$timer.add_Tick({ try { Invoke-Watchdog } catch { Write-TrayError $_ } })
+
+function Write-TrayError($err) {
+  # An exception escaping a WinForms handler would end the tray app; log it instead.
+  try { Add-Content -Path (Join-Path $DataDir 'tray-errors.log') -Value "$(Get-Date -Format s) $($err.Exception.Message) @ $($err.InvocationInfo.PositionMessage)" } catch { }
+}
+
+function Invoke-Watchdog {
   if ($script:quitting) { return }
   $ownDead = (-not $script:proc) -or $script:proc.HasExited
   if ($ownDead -and -not $script:gaveUp -and -not (Test-Port)) {
@@ -180,7 +187,7 @@ $timer.add_Tick({
     Start-Companion
   }
   Update-Status
-})
+}
 
 if ($SelfTest) {
   # Markers go to their own file: companion.log is held open by the running companion.

@@ -24,6 +24,8 @@ $s.Save()
 Write-Host "Installed: $link"
 
 if (-not $NoStart) {
-  Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList "`"$vbs`""
+  # Launch through Explorer so the tray app isn't part of this terminal's process tree
+  # (closing the terminal, or a tool that cleans up its child processes, won't kill it).
+  Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList "`"$vbs`""
   Write-Host 'Tray app started (look for the green pick icon; it may be under the ^ overflow arrow).'
 }

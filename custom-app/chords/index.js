@@ -817,7 +817,12 @@ var SpotifyChords = SpotifyChords || (function () {
     return h('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'chord diagram' }, els);
   }
 
-  function ChordPopover({ pop, getShapes, onEnter, onLeave }) {
+  function portal(node) {
+    const RD = Spicetify.ReactDOM;
+    return RD && RD.createPortal ? RD.createPortal(node, document.body) : node;
+  }
+
+  function ChordPopover({ pop, getShapes, onEnter, onLeave, onGone }) {
     const [data, setData] = useState(null);
     const [idx, setIdx] = useState(0);
     useEffect(() => {
@@ -828,16 +833,33 @@ var SpotifyChords = SpotifyChords || (function () {
       return () => { alive = false; };
     }, [pop.name]);
 
+    // Track the chord on screen every frame, so the popup stays attached while the page
+    // scrolls (by hand or Follow song). Closes if the chord leaves the page.
+    const [rect, setRect] = useState(() => pop.el.getBoundingClientRect());
+    useEffect(() => {
+      let raf;
+      const tick = () => {
+        if (!pop.el.isConnected) { onGone(); return; }
+        const r = pop.el.getBoundingClientRect();
+        setRect((prev) => (Math.abs(prev.top - r.top) < 0.5 && Math.abs(prev.left - r.left) < 0.5 ? prev : r));
+        raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+      return () => cancelAnimationFrame(raf);
+    }, [pop.el]);
+
     const WIDTH = 168;
     const HEIGHT = 230;
-    const r = pop.rect;
+    const r = rect;
     const left = Math.min(Math.max(8, r.left + r.width / 2 - WIDTH / 2), window.innerWidth - WIDTH - 8);
     const below = r.bottom + 8 + HEIGHT < window.innerHeight;
     const style = { left, width: WIDTH, ...(below ? { top: r.bottom + 8 } : { bottom: window.innerHeight - r.top + 8 }) };
     const shapes = (data && data.shapes) || [];
     const shape = shapes[Math.min(idx, shapes.length - 1)];
 
-    return h('div', { className: 'sc-pop', style, onMouseEnter: onEnter, onMouseLeave: onLeave },
+    // Rendered into <body>: Spotify's scroll container creates its own layer, which would
+    // otherwise make position:fixed relative to the scrolled content instead of the window.
+    return portal(h('div', { className: 'sc-pop', style, onMouseEnter: onEnter, onMouseLeave: onLeave },
       h('div', { className: 'sc-pop-name' }, pop.name),
       data && !data.exact && data.shown && data.shown !== pop.name &&
         h('div', { className: 'sc-pop-note' }, `Shown as ${data.shown}`),
@@ -848,7 +870,7 @@ var SpotifyChords = SpotifyChords || (function () {
         h('button', { className: 'sc-step', disabled: idx <= 0, onClick: () => setIdx((i) => Math.max(0, i - 1)), title: 'Previous voicing' }, '‹'),
         h('span', { className: 'sc-muted' }, `${Math.min(idx, shapes.length - 1) + 1} / ${shapes.length}`),
         h('button', { className: 'sc-step', disabled: idx >= shapes.length - 1, onClick: () => setIdx((i) => Math.min(shapes.length - 1, i + 1)), title: 'Next voicing' }, '›')),
-      data && data.source && h('div', { className: 'sc-pop-src' }, data.source));
+      data && data.source && h('div', { className: 'sc-pop-src' }, data.source)));
   }
 
   // ---- Versions panel --------------------------------------------------------
@@ -958,8 +980,7 @@ var SpotifyChords = SpotifyChords || (function () {
       if (!el) return;
       clearTimeout(popTimer.current);
       const name = el.textContent;
-      const rect = el.getBoundingClientRect();
-      popTimer.current = setTimeout(() => setPop({ name, rect }), 120);
+      popTimer.current = setTimeout(() => setPop({ name, el }), 120);
     };
     const hidePopSoon = () => {
       clearTimeout(popTimer.current);
@@ -970,7 +991,7 @@ var SpotifyChords = SpotifyChords || (function () {
       const el = chordAt(e);
       if (el) {
         clearTimeout(popTimer.current);
-        setPop({ name: el.textContent, rect: el.getBoundingClientRect() });
+        setPop({ name: el.textContent, el });
       }
     };
     const followStatus = scrollMode !== 'follow' ? null
@@ -1125,6 +1146,7 @@ var SpotifyChords = SpotifyChords || (function () {
         key: pop.name, pop, getShapes,
         onEnter: () => clearTimeout(popTimer.current),
         onLeave: hidePopSoon,
+        onGone: () => setPop(null),
       }));
   }
 
