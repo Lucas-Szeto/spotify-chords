@@ -28,13 +28,20 @@ Requirements: Spotify from spotify.com (not the Microsoft Store version), Node 2
    spicetify apply
    ```
    A **Chords** entry appears in Spotify's sidebar.
-3. **Start the companion** (from the project folder or `companion\`; first time only, run `npm run setup`):
+3. **Run the companion from the system tray, starting at login** (first time only, `npm run setup`):
    ```powershell
    npm run setup
-   npm start
+   npm run autostart
    ```
-   To start it with Windows, put a shortcut in `shell:startup` that runs
-   `node --disable-warning=ExperimentalWarning <path>\companion\src\server.js`.
+   This adds a shortcut to your Startup folder and starts the tray app now. The green pick icon
+   (possibly under the taskbar's ^ overflow) runs the companion without a console window:
+   hover for status; right-click for status, *Restart companion*, *Open log*, *Open project folder*,
+   *Start with Windows* (toggle) and *Quit*. It restarts the companion if it crashes, and if you
+   already run one yourself (`npm start`) it leaves that alone and takes over when it stops.
+   Icon colours: green = running, amber = starting / prefetch paused, grey = stopped.
+   Remove with `npm run autostart:remove`. Log: `companion\data\companion.log`.
+
+   To run it in a terminal instead: `npm start`.
 
 After editing `custom-app/chords`, run `npm run deploy` (copies it into Spicetify and re-applies; Spotify restarts).
 
