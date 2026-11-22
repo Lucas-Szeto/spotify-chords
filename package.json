@@ -5,10 +5,11 @@
   "description": "Spicetify Chords app + local companion. Run `npm start` here or in companion/.",
   "scripts": {
     "start": "npm --prefix companion start",
-    "setup": "npm --prefix companion install",
+    "setup": "npm --prefix companion install && npm run build-helper",
     "deploy": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy.ps1",
     "tray": "explorer scripts\\tray.vbs || exit 0",
     "autostart": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/autostart.ps1",
-    "autostart:remove": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/autostart.ps1 -Remove"
+    "autostart:remove": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/autostart.ps1 -Remove",
+    "build-helper": "dotnet publish audio-capture -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o companion/bin"
   }
 }

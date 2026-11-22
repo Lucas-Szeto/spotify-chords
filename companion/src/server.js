@@ -6,6 +6,7 @@ import { Resolver } from './queue.js';
 import { Picker } from './picker.js';
 import { fetchTab, isUgUrl, cleanTitle, findCandidates, setBrowserFallback } from './ug.js';
 import { lookupChord } from './chords.js';
+import { detectTuning } from './detect.js';
 
 const PORT = Number(process.env.CHORDS_PORT) || 7123;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -167,6 +168,7 @@ route('POST', '/api/tracks/:uri/prefs', async (req, res, p) => {
     capo: clamp(b.capo, 0, 12, 0),
     simplify: !!b.simplify,
     fontSize: clamp(b.fontSize, 10, 32, 15),
+    tuneCents: clamp(b.tuneCents, -50, 50, 0), // how far the recording is off concert pitch
   };
   return publicTrack(store.updateTrack(p.uri, { prefs }));
 });
@@ -205,6 +207,12 @@ route('GET', '/api/tracks/:uri/diagrams', async (req, res, p) => {
 
 // Any chord name -> shapes from the chord library (used for transposed/simplified chords).
 route('GET', '/api/chord', (req, res, p, url) => lookupChord(url.searchParams.get('name') || ''));
+
+// Listen to what Spotify is playing and estimate the recording's tuning offset.
+route('POST', '/api/tuning/detect', async (req) => {
+  const { seconds } = await readJson(req);
+  return detectTuning({ seconds: Number(seconds) || 10, processName: process.env.CHORDS_CAPTURE_PROCESS || 'Spotify' });
+});
 
 route('GET', '/api/playlists', () => ({ playlists: store.listPlaylists() }));
 

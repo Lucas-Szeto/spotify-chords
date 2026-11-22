@@ -632,7 +632,15 @@ var SpotifyChords = SpotifyChords || (function () {
       window.addEventListener('mousedown', onDown, opts);
       window.addEventListener('mousemove', onMove, opts);
 
+      const unlight = () => {
+        if (s.litSheet) s.litSheet.querySelectorAll('.sc-active').forEach((el) => el.classList.remove('sc-active'));
+        s.lit = [];
+        s.litSheet = null;
+      };
       const light = (sheet, a, b) => {
+        // Only highlight when positions come from synced lyrics; an estimate is too often
+        // a line or two off for a highlight to help.
+        if (!s.timeline || s.timeline.source !== 'lyrics') { unlight(); return; }
         if (s.lit[0] === a && s.lit[1] === b && s.litSheet === sheet) return;
         let hasText = false;
         for (let k = a; k <= b; k++) if (sheet.children[k] && sheet.children[k].textContent.trim()) hasText = true;
@@ -920,7 +928,133 @@ var SpotifyChords = SpotifyChords || (function () {
 
   // ---- Viewer ----------------------------------------------------------------
 
-  const DEFAULT_PREFS = { transpose: 0, capo: null, simplify: false, fontSize: 15 };
+  const DEFAULT_PREFS = { transpose: 0, capo: null, simplify: false, fontSize: 15, tuneCents: 0 };
+
+  // ---- Tuning to the recording ------------------------------------------------
+  // Spotify's audio can't be pitch-shifted from here, so instead: store how many cents
+  // the recording is off, play a reference tone at that offset, and show the matching
+  // tuner calibration (A4 in Hz) so the guitar can be tuned to the record.
+
+  const centsToA4 = (c) => 440 * Math.pow(2, c / 1200);
+  const fmtCents = (c) => (c > 0 ? `+${c}` : c < 0 ? `−${-c}` : '±0') + '¢';
+  const NOTE_MIDI = { C: 0, 'C#': 1, Db: 1, D: 2, 'D#': 3, Eb: 3, E: 4, F: 5, 'F#': 6, Gb: 6, G: 7, 'G#': 8, Ab: 8, A: 9, 'A#': 10, Bb: 10, B: 11 };
+  const midiFreq = (m, cents) => 440 * Math.pow(2, (m - 69) / 12 + cents / 1200);
+  const STRINGS = [['E2', 40], ['A2', 45], ['D3', 50], ['G3', 55], ['B3', 59], ['E4', 64]];
+
+  const RefTone = (() => {
+    let ctx = null;
+    let osc = null;
+    let gain = null;
+    const ensure = () => {
+      if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+      if (ctx.state === 'suspended') ctx.resume();
+      return ctx;
+    };
+    return {
+      play(freq, volume) {
+        const c = ensure();
+        if (!osc) {
+          gain = c.createGain();
+          gain.gain.value = 0;
+          gain.connect(c.destination);
+          // A soft, slightly reedy tone: easier to hear beating against a guitar than a pure sine.
+          const real = new Float32Array([0, 1, 0.45, 0.25, 0.12, 0.06]);
+          osc = c.createOscillator();
+          osc.setPeriodicWave(c.createPeriodicWave(real, new Float32Array(real.length)));
+          osc.frequency.value = freq;
+          osc.connect(gain);
+          osc.start();
+        }
+        osc.frequency.setTargetAtTime(freq, c.currentTime, 0.015);
+        gain.gain.setTargetAtTime(volume, c.currentTime, 0.04);
+      },
+      stop() {
+        if (!osc) return;
+        const o = osc;
+        const g = gain;
+        osc = null;
+        g.gain.setTargetAtTime(0, ctx.currentTime, 0.04);
+        setTimeout(() => { try { o.stop(); o.disconnect(); g.disconnect(); } catch (e) { /* already stopped */ } }, 300);
+      },
+      get playing() { return !!osc; },
+    };
+  })();
+
+  function TuningPanel({ cents, onChange, keyRoot }) {
+    const [note, setNote] = useState(keyRoot ? 'key' : 'A2');
+    const [on, setOn] = useState(false);
+    const [volume, setVolume] = useState(0.12);
+    const options = [
+      ...(keyRoot ? [['key', `Song key (${keyRoot})`]] : []),
+      ...STRINGS.map(([n]) => [n, `${n[0]} string (${n})`]),
+    ];
+    const midi = note === 'key' && keyRoot ? 48 + NOTE_MIDI[keyRoot] : (STRINGS.find(([n]) => n === note) || STRINGS[1])[1];
+    const freq = midiFreq(midi, cents);
+
+    useEffect(() => { if (on) RefTone.play(freq, volume); }, [on, freq, volume]);
+    const alive = useRef(true);
+    useEffect(() => () => { alive.current = false; RefTone.stop(); }, []); // stop when the panel closes or the song changes
+
+    // Detect: the companion records ~20 s of Spotify's audio and measures the offset.
+    const DETECT_SECONDS = 10;
+    const [det, setDet] = useState({ state: 'idle' });
+    const [left, setLeft] = useState(0);
+    const detect = async () => {
+      // The reference tone plays inside Spotify's process, so it would be recorded too.
+      if (on) { RefTone.stop(); setOn(false); }
+      if (!Spicetify.Player.isPlaying()) {
+        setDet({ state: 'error', message: 'Press play first: detection listens to the song as it plays.' });
+        return;
+      }
+      setDet({ state: 'listening' });
+      const t0 = Date.now();
+      setLeft(DETECT_SECONDS);
+      const tick = setInterval(() => setLeft(Math.max(0, DETECT_SECONDS - Math.floor((Date.now() - t0) / 1000))), 250);
+      try {
+        const r = await api('/tuning/detect', { method: 'POST', body: { seconds: DETECT_SECONDS } });
+        if (alive.current) setDet({ state: 'done', r });
+      } catch (e) {
+        if (alive.current) setDet({ state: 'error', message: e.message });
+      }
+      clearInterval(tick);
+    };
+
+    const set = (c) => onChange(Math.max(-50, Math.min(50, Math.round(c))));
+    const r = det.r;
+    const CONF_TEXT = { high: 'high confidence', medium: 'medium confidence', low: 'low confidence: check by ear' };
+    return h('div', { className: 'sc-tune' },
+      h('div', { className: 'sc-tune-row' },
+        h('span', { className: 'sc-label' }, 'Recording tuning'),
+        h('button', { className: 'sc-step', onClick: () => set(cents - 1), disabled: cents <= -50 }, '−'),
+        h('input', { type: 'range', min: -50, max: 50, step: 1, value: cents, className: 'sc-tune-slider',
+          onChange: (e) => set(+e.target.value), onDoubleClick: () => set(0), title: 'Double-click to reset' }),
+        h('button', { className: 'sc-step', onClick: () => set(cents + 1), disabled: cents >= 50 }, '+'),
+        h('span', { className: 'sc-value sc-tune-value' }, fmtCents(cents)),
+        h('span', { className: 'sc-muted' }, `A4 = ${centsToA4(cents).toFixed(1)} Hz`),
+        cents !== 0 && h('button', { className: 'sc-link', onClick: () => set(0) }, 'reset')),
+      h('div', { className: 'sc-tune-row' },
+        h('span', { className: 'sc-label' }, 'Reference tone'),
+        h('select', { value: note, onChange: (e) => setNote(e.target.value) }, options.map(([v, l]) => h('option', { key: v, value: v }, l))),
+        h(Btn, { small: true, primary: on, onClick: () => { if (on) RefTone.stop(); setOn(!on); } }, on ? 'Stop tone' : 'Play tone'),
+        h('span', { className: 'sc-label' }, 'Vol'),
+        h('input', { type: 'range', min: 0.02, max: 0.4, step: 0.01, value: volume, className: 'sc-tune-vol', onChange: (e) => setVolume(+e.target.value) }),
+        h('span', { className: 'sc-muted' }, `${freq.toFixed(2)} Hz`)),
+      h('div', { className: 'sc-tune-row' },
+        h('span', { className: 'sc-label' }, 'Detect'),
+        h(Btn, { small: true, onClick: detect, disabled: det.state === 'listening' },
+          det.state === 'listening' ? `Listening… ${left}s` : 'Detect from song'),
+        det.state === 'done' && r.cents != null && h('span', { className: `sc-tune-detected sc-conf-${r.confidence}` },
+          `${fmtCents(Math.round(r.cents))} (A4 ${r.a4} Hz) · ${CONF_TEXT[r.confidence] || r.confidence}`),
+        det.state === 'done' && r.cents != null && Math.round(r.cents) !== cents &&
+          h(Btn, { small: true, primary: r.confidence !== 'low', onClick: () => set(r.cents) }, 'Apply'),
+        det.state === 'done' && r.cents != null && Math.round(r.cents) === cents &&
+          h('span', { className: 'sc-muted' }, '✓ applied'),
+        det.state === 'error' && h('span', { className: 'sc-tune-error' }, det.message)),
+      h('div', { className: 'sc-muted sc-tune-hint' },
+        'Detect listens to 10 seconds of the song (best during a section with sustained chords; the audio isn’t saved). ',
+        'Or play the tone along with the song and nudge the slider until the two stop wobbling against each other. ',
+        'Then tune your guitar to the tone, or set your tuner’s calibration to the A4 value shown.'));
+  }
 
   function Viewer({ track, online, isNowPlaying, onBackToNow }) {
     const [rec, setRec] = useState(null);
@@ -929,6 +1063,7 @@ var SpotifyChords = SpotifyChords || (function () {
     const [prefs, setPrefs] = useState(DEFAULT_PREFS);
     const [showVersions, setShowVersions] = useState(false);
     const [scrollMode, setScrollMode] = useState('off');
+    const [showTune, setShowTune] = useState(false);
     const sheetRef = useRef(null);
     const saveTimer = useRef(null);
 
@@ -1083,7 +1218,9 @@ var SpotifyChords = SpotifyChords || (function () {
           tab && h('div', { className: 'sc-muted sc-meta' },
             `UG: ${tab.song} — ${tab.artist} · version ${tab.version} · ${stars(tab.rating, tab.votes)}`,
             rec.source === 'manual' && h('span', { className: 'sc-badge' }, 'your pick'),
-            tab.tuning && tab.tuning !== 'E A D G B E' && h('span', { className: 'sc-badge sc-badge-warn' }, `Tuning: ${tab.tuning}`))),
+            tab.tuning && tab.tuning !== 'E A D G B E' && h('span', { className: 'sc-badge sc-badge-warn' }, `Tuning: ${tab.tuning}`),
+            !!effective.tuneCents && h('span', { className: 'sc-badge sc-badge-warn', title: 'Recording is off concert pitch' },
+              `Recording ${fmtCents(effective.tuneCents)} · A4 ${centsToA4(effective.tuneCents).toFixed(1)} Hz`))),
         h('div', { className: 'sc-row sc-actions' },
           h(Btn, { onClick: () => setShowVersions((v) => !v) }, showVersions ? 'Hide versions' : 'Other versions'),
           h(Btn, { onClick: () => pickInBrowser() }, 'Choose in browser'),
@@ -1106,6 +1243,11 @@ var SpotifyChords = SpotifyChords || (function () {
           h('span', { className: 'sc-label' }, 'Key'),
           h('span', null, view.soundingKey),
           effective.capo > 0 && h('span', { className: 'sc-muted' }, ` (${view.shapeKey} shapes)`)),
+        h('button', {
+          className: `sc-btn sc-btn-small${showTune ? ' sc-btn-primary' : ''}`,
+          onClick: () => setShowTune((v) => !v),
+          title: 'Match a recording that is slightly sharp or flat',
+        }, `Tuning ${fmtCents(effective.tuneCents || 0)}`),
         h('label', { className: 'sc-check' },
           h('input', { type: 'checkbox', checked: effective.simplify, onChange: (e) => updatePrefs({ simplify: e.target.checked }) }),
           'Simplify'),
@@ -1126,7 +1268,13 @@ var SpotifyChords = SpotifyChords || (function () {
             onClick: follow.resetPins,
           }, `· ${pinCount} correction${pinCount > 1 ? 's' : ''} (reset)`)),
         (effective.transpose !== 0 || effective.capo !== ((tab.capo) || 0) || effective.simplify) &&
-          h(Btn, { small: true, onClick: () => updatePrefs({ transpose: 0, capo: tab.capo || 0, simplify: false }) }, 'Reset')),
+          h(Btn, { small: true, onClick: () => updatePrefs({ transpose: 0, capo: tab.capo || 0, simplify: false }) }, 'Reset'),
+        showTune && h(TuningPanel, {
+          key: trackUri,
+          cents: effective.tuneCents || 0,
+          onChange: (c) => updatePrefs({ tuneCents: c }),
+          keyRoot: view.soundingKey ? view.soundingKey.replace(/m$/, '') : null,
+        })),
 
       loading && !tab && h('div', { className: 'sc-muted sc-pad' }, 'Finding chords on Ultimate Guitar…'),
       err && h('div', { className: 'sc-error' }, err, ' ', h(Btn, { small: true, onClick: lookup }, 'Retry')),
@@ -1141,7 +1289,7 @@ var SpotifyChords = SpotifyChords || (function () {
       rec && rec.status === 'pending' && !rec.error && !loading && h('div', { className: 'sc-muted sc-pad' }, 'Queued…'),
 
       tab && h('div', { ref: sheetRef, onMouseOver: onSheetOver, onMouseOut: onSheetOut, onClick: onSheetClick },
-        h(Sheet, { tab, prefs: effective, view, following: followOn && !!timeline })),
+        h(Sheet, { tab, prefs: effective, view, following: followOn && !!timeline && timeline.source === 'lyrics' })),
       tab && pop && h(ChordPopover, {
         key: pop.name, pop, getShapes,
         onEnter: () => clearTimeout(popTimer.current),
@@ -1327,6 +1475,17 @@ var SpotifyChords = SpotifyChords || (function () {
   .sc-value { min-width: 34px; text-align: center; font-variant-numeric: tabular-nums; font-weight: 700; }
   .sc-check { display: flex; align-items: center; gap: 6px; cursor: pointer; }
   .sc-follow-status { font-size: .75rem; margin-left: 4px; }
+  .sc-tune { flex-basis: 100%; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 8px; background: var(--spice-card); }
+  .sc-tune-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .sc-tune-row select { background: var(--spice-main); color: var(--spice-text); border: 0; border-radius: 6px; padding: 4px 6px; }
+  .sc-tune-slider { width: 220px; accent-color: var(--spice-button, #1ed760); }
+  .sc-tune-vol { width: 80px; accent-color: var(--spice-button, #1ed760); }
+  .sc-tune-value { min-width: 44px; }
+  .sc-tune-hint { font-size: .75rem; max-width: 640px; }
+  .sc-tune-detected { font-size: .85rem; font-weight: 600; }
+  .sc-conf-medium { color: #f5b041; }
+  .sc-conf-low { color: #f15e6c; }
+  .sc-tune-error { font-size: .8rem; color: #f15e6c; }
   .sc-select select { background: var(--spice-card); color: var(--spice-text); border: 0; border-radius: 6px; padding: 4px 6px; }
   .sc-sheet { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; line-height: 1.45; white-space: pre; overflow-x: auto; }
   .sc-line { min-height: 1.45em; }

@@ -16,7 +16,9 @@ The companion exists because Spotify's client can't fetch from ultimate-guitar.c
 
 ## Setup (Windows)
 
-Requirements: Spotify from spotify.com (not the Microsoft Store version), Node 22.13+, Microsoft Edge.
+Requirements: Spotify from spotify.com (not the Microsoft Store version), Node 22.13+, Microsoft Edge,
+and the .NET 6 SDK (only to build the small audio helper used by *Detect from song*; `npm run setup`
+builds it into `companion\bin`).
 
 1. **Install Spicetify** (PowerShell, per spicetify.app):
    ```powershell
@@ -61,10 +63,20 @@ the app hosting it), or call `%LOCALAPPDATA%\spicetify\spicetify.exe` directly.
     so intros, solos and gaps take their real length. Otherwise it estimates: chord diagrams and notes
     before/after the song are skipped, a sung line counts as ~2 bars, an instrumental chord line by
     its chord count (× any `x4`), and `[Chorus x2]` sections count double. The label next to the
-    menu says which mode is active. The current line sits mid-screen and is lit; if it drifts,
+    menu says which mode is active. The current line sits mid-screen (and is lit up when synced
+    lyrics are available; estimates aren't precise enough to highlight); if it drifts,
     just scroll to the right spot: after a moment that line is pinned to that point in the song
     and following carries on from there (click "N corrections (reset)" to undo).
     Slow/Medium/Fast scroll at a fixed speed.
+  - **Tuning** (for recordings that are a few cents sharp or flat): open *Tuning* in the toolbar,
+    play the reference tone along with the song and move the slider (±50 cents) until they stop
+    wobbling, then tune your guitar to the tone or set your tuner's calibration to the A4 shown.
+    The offset is saved per song. (Spotify's audio itself can't be pitch-shifted from Spicetify.)
+    **Detect from song** does the measuring for you: while the song plays, the companion records
+    10 s of Spotify's audio only (Windows per-app loopback; in memory, never saved), finds the
+    strong pitches and measures how far they sit from equal temperament, and offers the result
+    with a confidence level and an *Apply* button. Typically within a few cents; best during
+    sustained chords, less reliable for drum/speech-heavy parts or out-of-tune ensembles.
   - **Chord diagrams**: hover (or click) any chord. Voicings come from the sheet's own UG
     diagrams, or from the bundled chord library ([chords-db](https://github.com/tombatossals/chords-db),
     MIT) for chords renamed by transpose/capo/simplify. Use ‹ › to flip through voicings. Unusual
