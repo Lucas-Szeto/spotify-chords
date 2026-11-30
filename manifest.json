@@ -1,0 +1,10 @@
+{
+  "name": "Chords",
+  "description": "Ultimate Guitar chords for the playing song: transpose, capo, chord diagrams, lyric-synced scrolling and recording-tuning detection. Needs the local companion; see the README.",
+  "preview": "docs/preview.png",
+  "readme": "README.md",
+  "authors": [
+    { "name": "Lucas Szeto", "url": "https://github.com/Lucas-Szeto" }
+  ],
+  "tags": ["chords", "guitar", "companion required"]
+}

@@ -10,6 +10,6 @@
     "tray": "explorer scripts\\tray.vbs || exit 0",
     "autostart": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/autostart.ps1",
     "autostart:remove": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/autostart.ps1 -Remove",
-    "build-helper": "dotnet publish audio-capture -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o companion/bin"
+    "build-helper": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-helper.ps1"
   }
 }

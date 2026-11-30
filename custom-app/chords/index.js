@@ -36,14 +36,32 @@ var SpotifyChords = SpotifyChords || (function () {
     return !!key && (key.minor ? FLAT_MINOR : FLAT_MAJOR).has(key.root);
   }
 
+  const MAJOR_SCALE = new Set([0, 2, 4, 5, 7, 9, 11]);
+
+  /** How many of the sheet's chords fit the key's scale (relative major/minor count the same). */
+  function diatonicFit(roots, key) {
+    const tonic = key.minor ? mod12(key.root + 3) : key.root;
+    return roots.reduce((n, r) => n + (MAJOR_SCALE.has(mod12(r - tonic)) ? 1 : 0), 0);
+  }
+
   /**
-   * Key of the chords as written. UG's tonality is the *sounding* key, so with a capo the
-   * written shapes are tonality - capo. Without a tonality, fall back to the first chord.
+   * Key of the chords as written. With a capo, UG's tonality usually means the *sounding* key
+   * (shapes = tonality - capo), but contributors fill it in by hand and some give the written
+   * key instead, so pick whichever reading fits the sheet's actual chords better (ties go to
+   * the usual sounding-key reading). Without a tonality, fall back to the first chord.
    */
   function writtenKey(tab) {
+    const content = String((tab && tab.content) || '');
     const k = parseKey(tab && tab.tonality);
-    if (k) return shiftKey(k, -((tab && tab.capo) || 0));
-    const first = String((tab && tab.content) || '').match(/\[ch\](.*?)\[\/ch\]/);
+    const capo = (tab && tab.capo) || 0;
+    if (k && !capo) return k;
+    if (k) {
+      const roots = [];
+      for (const m of content.matchAll(/\[ch\]([A-G][#b]?)/g)) if (NOTE[m[1]] != null) roots.push(NOTE[m[1]]);
+      const asSounding = shiftKey(k, -capo);
+      return roots.length && diatonicFit(roots, k) > diatonicFit(roots, asSounding) ? k : asSounding;
+    }
+    const first = content.match(/\[ch\](.*?)\[\/ch\]/);
     return first ? parseKey(first[1]) : null;
   }
 

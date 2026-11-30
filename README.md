@@ -1,8 +1,25 @@
 # Spotify Chords
 
 A **Chords** page inside the Spotify desktop app (via Spicetify) that shows Ultimate Guitar
-chord sheets for whatever is playing, with transpose, capo, simplify and auto-scroll, plus
-offline prefetching for the playlists you choose.
+chord sheets for whatever is playing, with transpose, capo, simplify, chord diagrams,
+lyric-synced scrolling, recording-tuning detection, and offline prefetching for the playlists
+you choose.
+
+![The Chords page following a song, with a chord diagram open](docs/preview.png)
+
+> **Found this in Spicetify Marketplace?** Marketplace can list custom apps but can't install
+> them, and this one also needs a small local companion program (it fetches the chord sheets).
+> On Windows, with [Node.js 22.13+](https://nodejs.org) installed:
+>
+> ```powershell
+> git clone https://github.com/Lucas-Szeto/spotify-chords
+> cd spotify-chords
+> npm run setup       # companion dependencies (+ the tuning-detection helper if the .NET 6 SDK is present)
+> npm run deploy      # installs the Chords app into Spicetify (Spotify restarts)
+> npm run autostart   # runs the companion from the system tray, now and at every login
+> ```
+>
+> To update later: `git pull`, then `npm run setup` and `npm run deploy` again.
 
 ```
 Spotify + Spicetify  ──  custom-app/chords   (viewer, playlist picker)
@@ -17,22 +34,22 @@ The companion exists because Spotify's client can't fetch from ultimate-guitar.c
 ## Setup (Windows)
 
 Requirements: Spotify from spotify.com (not the Microsoft Store version), Node 22.13+, Microsoft Edge,
-and the .NET 6 SDK (only to build the small audio helper used by *Detect from song*; `npm run setup`
-builds it into `companion\bin`).
+and optionally the .NET 6 SDK (only to build the small audio helper used by *Detect from song*;
+`npm run setup` builds it into `companion\bin` and skips it if the SDK is missing).
 
 1. **Install Spicetify** (PowerShell, per spicetify.app):
    ```powershell
    iwr -useb https://raw.githubusercontent.com/spicetify/cli/main/install.ps1 | iex
    ```
-2. **Install the custom app**: copy `custom-app/chords` to `%APPDATA%\spicetify\CustomApps\chords`, then:
-   ```powershell
-   spicetify config custom_apps chords
-   spicetify apply
-   ```
-   A **Chords** entry appears in Spotify's sidebar.
-3. **Run the companion from the system tray, starting at login** (first time only, `npm run setup`):
+2. **Install dependencies and the Chords app** (from this folder):
    ```powershell
    npm run setup
+   npm run deploy
+   ```
+   `deploy` copies `custom-app/chords` into `%APPDATA%\spicetify\CustomApps\chords`, registers it
+   and applies Spicetify; Spotify restarts with a **Chords** entry in its sidebar.
+3. **Run the companion from the system tray, starting at login**:
+   ```powershell
    npm run autostart
    ```
    This adds a shortcut to your Startup folder and starts the tray app now. The green pick icon
