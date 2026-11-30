@@ -78,7 +78,7 @@ function Start-Companion {
 
 function Stop-Companion {
   if ($script:proc -and -not $script:proc.HasExited) {
-    # Kill the whole tree: cmd -> node -> (headless Edge, if the fallback is running)
+    # Kill the whole tree: cmd -> node -> (the picker's Edge window, if open)
     & taskkill.exe /PID $script:proc.Id /T /F | Out-Null
   }
   $script:proc = $null

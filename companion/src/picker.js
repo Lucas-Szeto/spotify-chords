@@ -1,13 +1,10 @@
-// Drives a real Microsoft Edge window (via playwright-core, no browser download needed)
+// Opens a visible Microsoft Edge window (via playwright-core, no browser download needed)
 // so you can browse Ultimate Guitar yourself and click "Use this version".
-// The same browser profile is reused headlessly as a fallback when Cloudflare blocks plain requests.
 
 import { parseTab } from './ug.js';
 
 let chromiumPromise = null;
 const loadChromium = () => (chromiumPromise ??= import('playwright-core').then((m) => m.chromium));
-
-const HEADLESS_IDLE_MS = 2 * 60_000;
 
 // Runs inside every UG page in the picker window. Must be self-contained.
 function pickerOverlay() {
@@ -68,17 +65,14 @@ export class Picker {
     this.profileDir = profileDir;
     this.onPick = onPick; // (uri, tab) => void
     this.ctx = null;
-    this.isHeadless = false;
     this.launching = null;
     this.session = null; // { uri, title, artist }
-    this.idleTimer = null;
   }
 
-  async #context(wantHeaded) {
+  async #context() {
     if (this.launching) await this.launching.catch(() => {});
-    if (this.ctx && (!wantHeaded || !this.isHeadless)) return this.ctx;
-    if (this.ctx) await this.ctx.close().catch(() => {});
-    this.launching = this.#launch(!wantHeaded);
+    if (this.ctx) return this.ctx;
+    this.launching = this.#launch();
     try {
       return await this.launching;
     } finally {
@@ -86,14 +80,13 @@ export class Picker {
     }
   }
 
-  async #launch(headless) {
+  async #launch() {
     const chromium = await loadChromium();
     const ctx = await chromium.launchPersistentContext(this.profileDir, {
       channel: 'msedge',
-      headless,
+      headless: false,
       viewport: null,
-      ignoreDefaultArgs: ['--enable-automation'],
-      args: ['--disable-blink-features=AutomationControlled', '--no-first-run'],
+      args: ['--no-first-run'],
     });
     await ctx.exposeBinding('__chordsInfo', () =>
       this.session ? { title: this.session.title, artist: this.session.artist } : null);
@@ -101,8 +94,8 @@ export class Picker {
       const s = this.session;
       if (!s) return { ok: false, error: 'No song selected – start from the Chords app in Spotify.' };
       try {
-        // Re-download the page from inside the browser so its cookies/Cloudflare clearance apply,
-        // and so we get fresh data even after UG's client-side navigation.
+        // Re-read the page you're on from inside your browser session, so we get fresh data
+        // even after UG's client-side navigation.
         const html = await source.page.evaluate(() => fetch(location.href, { credentials: 'include' }).then((r) => r.text()));
         const tab = parseTab(html, url);
         await this.onPick(s.uri, tab);
@@ -116,50 +109,20 @@ export class Picker {
       if (this.ctx === ctx) this.ctx = null;
     });
     this.ctx = ctx;
-    this.isHeadless = headless;
     return ctx;
   }
 
   /** Open a visible browser at `url` for choosing a version for `track`. */
   async open(track, url) {
     this.session = { uri: track.uri, title: track.title, artist: (track.artists || [])[0] || '' };
-    clearTimeout(this.idleTimer);
-    const ctx = await this.#context(true);
+    const ctx = await this.#context();
     const blank = ctx.pages().find((p) => p.url() === 'about:blank');
     const page = blank ?? (await ctx.newPage());
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45_000 }).catch(() => {});
     await page.bringToFront().catch(() => {});
   }
 
-  /** Fetch a UG page through the real browser (Cloudflare fallback). */
-  async fetchHtml(url) {
-    const ctx = await this.#context(false);
-    const page = await ctx.newPage();
-    try {
-      // Use the raw HTML response: UG's scripts remove the js-store element after hydrating.
-      // If Cloudflare shows a challenge first, it reloads the page once solved — follow that.
-      let resp = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-      for (let i = 0; i < 3 && resp; i++) {
-        const html = await resp.text().catch(() => '');
-        if (html.includes('js-store')) return html;
-        resp = await page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 20_000 }).catch(() => null);
-      }
-      const html = await page.evaluate(() => fetch(location.href, { credentials: 'include' }).then((r) => r.text()));
-      if (html.includes('js-store')) return html;
-      throw new Error('Ultimate Guitar did not return page data in the browser either.');
-    } finally {
-      await page.close().catch(() => {});
-      if (this.isHeadless) {
-        clearTimeout(this.idleTimer);
-        this.idleTimer = setTimeout(() => {
-          if (this.isHeadless && this.ctx) this.ctx.close().catch(() => {});
-        }, HEADLESS_IDLE_MS);
-      }
-    }
-  }
-
   async close() {
-    clearTimeout(this.idleTimer);
     if (this.ctx) await this.ctx.close().catch(() => {});
   }
 }

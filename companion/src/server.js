@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { Store } from './db.js';
 import { Resolver } from './queue.js';
 import { Picker } from './picker.js';
-import { fetchTab, isUgUrl, cleanTitle, findCandidates, setBrowserFallback } from './ug.js';
+import { fetchTab, isUgUrl, cleanTitle, findCandidates } from './ug.js';
 import { lookupChord } from './chords.js';
 import { detectTuning } from './detect.js';
 
@@ -19,7 +19,6 @@ const picker = new Picker({
   profileDir: path.join(DATA_DIR, 'browser-profile'),
   onPick: (uri, tab) => resolver.saveManual(uri, tab),
 });
-setBrowserFallback((url) => picker.fetchHtml(url));
 
 // ---- helpers -------------------------------------------------------------
 

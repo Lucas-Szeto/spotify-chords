@@ -6,6 +6,8 @@ import { fromUgApplicature } from './chords.js';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 const HEADERS = { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml', 'Accept-Language': 'en-US,en;q=0.9' };
 
+// Request pacing. Deliberately fixed (not configurable): this tool should stay a light,
+// personal-scale user of Ultimate Guitar. Please don't loosen these in forks.
 const PRIORITY_GAP_MS = 1500;            // user-driven lookups
 const BACKGROUND_GAP_MS = [6000, 10000]; // prefetch: random gap in this range
 
@@ -37,12 +39,6 @@ async function throttle(priority) {
   lastRequest = Date.now();
 }
 
-let browserFallback = null;
-/** fn(url) => Promise<html>; used when plain requests get blocked by Cloudflare. */
-export function setBrowserFallback(fn) {
-  browserFallback = fn;
-}
-
 async function getHtml(url, { priority = false } = {}) {
   await throttle(priority);
   let res, html;
@@ -57,15 +53,8 @@ async function getHtml(url, { priority = false } = {}) {
   // an actual interstitial ("Just a moment...") or a 403/429/503 counts as being blocked.
   if (html.includes('js-store')) return html;
 
+  // If UG blocks us, back off (the queue pauses) rather than trying to get around it.
   const blocked = [403, 429, 503].includes(res.status) || /<title>\s*Just a moment/i.test(html);
-  if (blocked && browserFallback) {
-    try {
-      const h = await browserFallback(url);
-      if (h && h.includes('js-store')) return h;
-    } catch (e) {
-      console.warn('[ug] browser fallback failed:', e.message);
-    }
-  }
   if (blocked) throw new BlockedError(`Ultimate Guitar is blocking automated requests (HTTP ${res.status}).`);
   if (res.status === 404) throw new Error('That Ultimate Guitar page no longer exists.');
   throw new Error(`Unexpected response from Ultimate Guitar (HTTP ${res.status}).`);

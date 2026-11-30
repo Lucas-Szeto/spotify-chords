@@ -97,18 +97,38 @@ the app hosting it), or call `%LOCALAPPDATA%\spicetify\spicetify.exe` directly.
 - "Not found" songs in prefetched playlists are re-searched after 30 days; now-playing lookups
   re-check them after a week. Your manual picks are never overwritten by automatic matching.
 - Only free chord sheets work. UG Pro/Official versions have no text content.
-- If UG starts blocking plain requests, the companion retries through headless Edge (using the
-  same browser profile as the picker, so opening the picker once can clear a Cloudflare check).
-  If that also fails, prefetching pauses with backoff (15 min, doubling, max 6 h); now-playing
-  lookups still try. *Resume now* on the Playlists page clears the pause.
+- If UG starts refusing requests, the companion backs off rather than trying to get around it:
+  prefetching pauses (15 min, doubling, max 6 h) and now-playing lookups show the error.
+  *Choose in browser* still works, since that's you browsing UG yourself.
+  *Resume now* on the Playlists page clears the pause.
+- Requests to UG are deliberately slow and fixed in code (1.5 s between lookups, 6–10 s between
+  prefetches). Please keep it that way in forks.
 - Cache, prefs and the picker's browser profile live in `companion/data/`. Delete `chords.db` to start over.
 - The companion only listens on 127.0.0.1 and rejects browser requests from origins other than Spotify's.
 
-## Terms of service
+## Disclaimer
 
-Spicetify modifies the Spotify client, which Spotify's terms prohibit; in practice the main cost is
-breakage after updates. Ultimate Guitar's terms prohibit scraping; this tool keeps requests slow and
-caches everything so each sheet is fetched once. Keep it for personal use and don't share the cache.
+This is an unofficial, personal-use project. It is not affiliated with, endorsed by, or supported
+by Spotify, Ultimate Guitar, or Spicetify.
+
+- **Spotify**: Spicetify modifies the Spotify desktop client, which Spotify's Terms of Use don't
+  allow. Using it is your choice and your responsibility; the practical cost is usually breakage
+  after Spotify updates.
+- **Ultimate Guitar**: chord sheets belong to Ultimate Guitar and their contributors, and UG's terms
+  don't permit automated access. This repository contains no UG content. The companion fetches
+  sheets only for the person running it, slowly, and caches them locally so each sheet is fetched
+  once. Don't redistribute your cache, don't remove the rate limits, and consider supporting UG
+  (and the transcribers) if you use it regularly.
+- **Lyrics** are read from Spotify's own synced-lyrics service only to time the scrolling; they're
+  never stored or shown.
+- **Audio** for *Detect from song* is captured from your own playback, analysed in memory, and
+  discarded.
+
+## License
+
+MIT; see [LICENSE](LICENSE). Bundles chord shapes from
+[chords-db](https://github.com/tombatossals/chords-db) (MIT) via npm; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Configuration
 
