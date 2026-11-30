@@ -28,12 +28,15 @@ if ($r.code -eq 0) { Write-Host 'Done. Spotify restarted with the latest Chords 
 if ($r.text -match 'mismatch|backup') {
   Write-Host 'Spotify has updated since Spicetify was applied; re-taking the backup...'
   $c = Invoke-Spicetify @('clear')
-  if ($c.code -ne 0 -and $c.text -match 'Extracted') {
-    # A half-deleted scratch folder (e.g. a file briefly locked by antivirus) blocks clear.
-    # It's Spicetify's working copy and is rebuilt on every apply, so it's safe to remove.
-    Write-Host 'Removing a stale Spicetify working folder and retrying...'
-    Remove-Item (Join-Path $env:APPDATA 'spicetify\Extracted') -Recurse -Force -ErrorAction SilentlyContinue
-    Invoke-Spicetify @('clear') | Out-Null
+  if ($c.code -ne 0 -and $r.text -match 'mismatch') {
+    # `spicetify clear` sometimes can't delete its own folders (a half-deleted Extracted copy,
+    # or "unlinkat ...\Backup: is a directory"). After a version mismatch the backup is of the
+    # *old* Spotify and can't be restored anyway, and Extracted is rebuilt on every apply, so
+    # removing both is safe; `backup apply` below then backs up the freshly updated Spotify.
+    Write-Host 'Removing the outdated Spicetify backup and working copy...'
+    foreach ($d in 'Extracted', 'Backup') {
+      Remove-Item (Join-Path $env:APPDATA "spicetify\$d") -Recurse -Force -ErrorAction SilentlyContinue
+    }
   }
   $r = Invoke-Spicetify @('backup', 'apply')
   if ($r.code -eq 0) { Write-Host 'Done. Spotify restarted with the latest Chords app.' -ForegroundColor Green; exit 0 }
